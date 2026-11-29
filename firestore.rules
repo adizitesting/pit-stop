@@ -1,102 +1,33 @@
-rules_version = '2';
-// Rep Quest + Pit Stop security rules (one Firebase project for both apps).
-// Paste ALL of this into Firestore -> Rules, then Publish.
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function isCoach() {
-      return signedIn() && exists(/databases/$(database)/documents/coaches/$(request.auth.uid));
-    }
-    function isHead() {
-      return isCoach() && get(/databases/$(database)/documents/coaches/$(request.auth.uid)).data.role == 'head';
-    }
-    function isBanned(uid) { return exists(/databases/$(database)/documents/bans/$(uid)); }
-
-    // Each player owns their own profile + workout log. Everyone in the squad can read them.
-    match /players/{uid} {
-      allow read: if signedIn();
-      allow create, update: if signedIn() && request.auth.uid == uid && !isBanned(uid)
-        && request.resource.data.keys().hasOnly(['tag', 'color', 'skin', 'gear', 'log', 'joined'])
-        && request.resource.data.get('tag', '') is string
-        && request.resource.data.get('tag', '').size() <= 20
-        && request.resource.data.get('log', []) is list
-        && request.resource.data.get('log', []).size() <= 400;
-      allow delete: if isCoach();
-    }
-
-    // Only the coach gives or removes XP awards and badges.
-    match /awards/{id} {
-      allow read: if signedIn();
-      allow create: if isCoach()
-        && request.resource.data.keys().hasOnly(['to', 'xp', 'note', 'badge', 'at'])
-        && request.resource.data.to is string
-        && request.resource.data.xp is int
-        && request.resource.data.xp >= -1000 && request.resource.data.xp <= 5000
-        && request.resource.data.note is string && request.resource.data.note.size() <= 80
-        && request.resource.data.badge is string && request.resource.data.badge.size() <= 24;
-      allow delete: if isCoach();
-    }
-
-    // Only the coach sets custom rank titles.
-    match /ranks/{uid} {
-      allow read: if signedIn();
-      allow create, update: if isCoach()
-        && request.resource.data.keys().hasOnly(['title'])
-        && request.resource.data.title is string && request.resource.data.title.size() <= 24;
-      allow delete: if isCoach();
-    }
-
-    // Coach list. The head coach (role "head", set once by hand in the Firebase console)
-    // can make other players coaches or remove them from the app. Nobody can change a head coach
-    // or their own entry from the app.
-    match /coaches/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isHead());
-      allow create, update: if isHead() && uid != request.auth.uid
-        && !(exists(/databases/$(database)/documents/coaches/$(uid)) && get(/databases/$(database)/documents/coaches/$(uid)).data.role == 'head')
-        && request.resource.data.keys().hasOnly(['role'])
-        && request.resource.data.role == 'coach';
-      allow delete: if isHead() && uid != request.auth.uid && resource.data.role != 'head';
-    }
-
-    // Bans: only the head coach can ban or unban. The head coach can't be banned.
-    match /bans/{uid} {
-      allow read: if signedIn();
-      allow create, update: if isHead() && uid != request.auth.uid
-        && !(exists(/databases/$(database)/documents/coaches/$(uid)) && get(/databases/$(database)/documents/coaches/$(uid)).data.role == 'head')
-        && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at is int;
-      allow delete: if isHead();
-    }
-
-    // ---------- Pit Stop Arcade ----------
-    // Admin = anyone who entered the master code (pitstop_admins/{uid}), or the Rep Quest head coach.
-    function pitAdmin() {
-      return signedIn() && (exists(/databases/$(database)/documents/pitstop_admins/$(request.auth.uid)) || isHead());
-    }
-    function pitBanned(id) {
-      return exists(/databases/$(database)/documents/pitstop/state)
-        && (id in get(/databases/$(database)/documents/pitstop/state).data.get('banned', []));
-    }
-    // Player docs are "<device uid>_<profile id>": each device writes only its own players.
-    match /pitstop_players/{id} {
-      allow read: if signedIn();
-      allow create, update: if signedIn() && id.matches(request.auth.uid + '_[a-z0-9]+') && !pitBanned(id)
-        && request.resource.data.keys().hasOnly(['name', 'coins', 'xp', 'best', 'owned', 'car', 'title', 'claimed', 'bingo', 'spinAt', 'games', 'god', 'updated'])
-        && request.resource.data.name is string && request.resource.data.name.size() <= 16
-        && request.resource.data.coins is number && request.resource.data.xp is number;
-      allow delete: if signedIn() && (id.matches(request.auth.uid + '_[a-z0-9]+') || pitAdmin());
-    }
-    // Arcade-wide state (announcement, boost, coin drop, challenge, gifts, bench list): admin only.
-    match /pitstop/{doc} {
-      allow read: if signedIn();
-      allow write: if pitAdmin();
-    }
-    // Claiming admin: the master code is checked here on the server, never in the app.
-    match /pitstop_admins/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['code']) && request.resource.data.code is string
-        && hashing.sha256(request.resource.data.code).toHexString() == 'B67B8E71C8FE34EC63CAD76FC39EF09D52A583E4CFABBAB2863D60CF4F2E219C';
-      allow delete: if false;
-    }
-  }
-}
+rules_version='2';
+service cloud.firestore{match /databases/{db}/documents{
+function p(c,i){return /databases/$(db)/documents/$(c)/$(i);}
+function au(){return request.auth!=null;}
+function me(){return request.auth.uid;}
+function d(){return request.resource.data;}
+function coach(){return au()&&exists(p('coaches',me()));}
+function head(){return coach()&&get(p('coaches',me())).data.role=='head';}
+function isHeadDoc(u){return exists(p('coaches',u))&&get(p('coaches',u)).data.role=='head';}
+match /players/{uid}{allow read:if au();
+allow create,update:if au()&&me()==uid&&!exists(p('bans',uid))&&d().keys().hasOnly(['tag','color','skin','gear','log','joined'])&&d().get('tag','') is string&&d().get('tag','').size()<=20&&d().get('log',[]) is list&&d().get('log',[]).size()<=400;
+allow delete:if coach();}
+match /awards/{id}{allow read:if au();
+allow create:if coach()&&d().keys().hasOnly(['to','xp','note','badge','at'])&&d().to is string&&d().xp is int&&d().xp>=-1000&&d().xp<=5000&&d().note is string&&d().note.size()<=80&&d().badge is string&&d().badge.size()<=24;
+allow delete:if coach();}
+match /ranks/{uid}{allow read:if au();
+allow create,update:if coach()&&d().keys().hasOnly(['title'])&&d().title is string&&d().title.size()<=24;
+allow delete:if coach();}
+match /coaches/{uid}{allow read:if au()&&(me()==uid||head());
+allow create,update:if head()&&uid!=me()&&!isHeadDoc(uid)&&d().keys().hasOnly(['role'])&&d().role=='coach';
+allow delete:if head()&&uid!=me()&&resource.data.role!='head';}
+match /bans/{uid}{allow read:if au();
+allow create,update:if head()&&uid!=me()&&!isHeadDoc(uid)&&d().keys().hasOnly(['at'])&&d().at is int;
+allow delete:if head();}
+function pa(){return au()&&(exists(p('pitstop_admins',me()))||head());}
+function pb(i){return exists(p('pitstop','state'))&&(i in get(p('pitstop','state')).data.get('banned',[]));}
+match /pitstop_players/{id}{allow read:if au();
+allow create,update:if au()&&id.matches(me()+'_[a-z0-9]+')&&!pb(id)&&d().keys().hasOnly(['name','coins','xp','best','owned','car','title','claimed','bingo','spinAt','games','god','updated'])&&d().name is string&&d().name.size()<=16&&d().coins is number&&d().xp is number;
+allow delete:if au()&&(id.matches(me()+'_[a-z0-9]+')||pa());}
+match /pitstop/{x}{allow read:if au();allow write:if pa();}
+match /pitstop_admins/{uid}{allow read:if au()&&me()==uid;
+allow create,update:if au()&&me()==uid&&d().keys().hasOnly(['code'])&&d().code is string&&hashing.sha256(d().code).toHexString()=='B67B8E71C8FE34EC63CAD76FC39EF09D52A583E4CFABBAB2863D60CF4F2E219C';}
+}}

@@ -1,0 +1,33 @@
+rules_version='2';
+service cloud.firestore{match /databases/{db}/documents{
+function p(c,i){return /databases/$(db)/documents/$(c)/$(i);}
+function au(){return request.auth!=null;}
+function me(){return request.auth.uid;}
+function d(){return request.resource.data;}
+function coach(){return au()&&exists(p('coaches',me()));}
+function head(){return coach()&&get(p('coaches',me())).data.role=='head';}
+function isHeadDoc(u){return exists(p('coaches',u))&&get(p('coaches',u)).data.role=='head';}
+match /players/{uid}{allow read:if au();
+allow create,update:if au()&&me()==uid&&!exists(p('bans',uid))&&d().keys().hasOnly(['tag','color','skin','gear','log','joined'])&&d().get('tag','') is string&&d().get('tag','').size()<=20&&d().get('log',[]) is list&&d().get('log',[]).size()<=400;
+allow delete:if coach();}
+match /awards/{id}{allow read:if au();
+allow create:if coach()&&d().keys().hasOnly(['to','xp','note','badge','at'])&&d().to is string&&d().xp is int&&d().xp>=-1000&&d().xp<=5000&&d().note is string&&d().note.size()<=80&&d().badge is string&&d().badge.size()<=24;
+allow delete:if coach();}
+match /ranks/{uid}{allow read:if au();
+allow create,update:if coach()&&d().keys().hasOnly(['title'])&&d().title is string&&d().title.size()<=24;
+allow delete:if coach();}
+match /coaches/{uid}{allow read:if au()&&(me()==uid||head());
+allow create,update:if head()&&uid!=me()&&!isHeadDoc(uid)&&d().keys().hasOnly(['role'])&&d().role=='coach';
+allow delete:if head()&&uid!=me()&&resource.data.role!='head';}
+match /bans/{uid}{allow read:if au();
+allow create,update:if head()&&uid!=me()&&!isHeadDoc(uid)&&d().keys().hasOnly(['at'])&&d().at is int;
+allow delete:if head();}
+function pa(){return au()&&(exists(p('pitstop_admins',me()))||head());}
+function pb(i){return exists(p('pitstop','state'))&&(i in get(p('pitstop','state')).data.get('banned',[]));}
+match /pitstop_players/{id}{allow read:if au();
+allow create,update:if au()&&id.matches(me()+'_[a-z0-9]+')&&!pb(id)&&d().keys().hasOnly(['name','coins','xp','best','owned','car','title','claimed','bingo','spinAt','games','god','updated'])&&d().name is string&&d().name.size()<=16&&d().coins is number&&d().xp is number;
+allow delete:if au()&&(id.matches(me()+'_[a-z0-9]+')||pa());}
+match /pitstop/{x}{allow read:if au();allow write:if pa();}
+match /pitstop_admins/{uid}{allow read:if au()&&me()==uid;
+allow create,update:if au()&&me()==uid&&d().keys().hasOnly(['code'])&&d().code is string&&hashing.sha256(d().code).toHexString()=='B67B8E71C8FE34EC63CAD76FC39EF09D52A583E4CFABBAB2863D60CF4F2E219C';}
+}}
