@@ -272,6 +272,8 @@ function load(){try{const d=JSON.parse(localStorage.getItem(LS)||'null');if(d&&d
 function save(){try{localStorage.setItem(LS,JSON.stringify(store))}catch(e){toast('Couldn\'t save: storage is full or blocked')}renderHdr()}
 function switchTo(id){store.active=id;uid=id;me=store.players[id];if(id!==store.adminId)unlocked=false;save();renderBanners();render()}
 function addPlayer(name){const id=newId();store.players[id]=Object.assign(defaultMe(),{name});if(!store.adminId)store.adminId=id;switchTo(id)}
+const MASTER='1cb78l3kp4aju';
+const masterHash=p=>{let h=5381;for(const c of 'pitstop-master:'+p)h=((h*33)^c.charCodeAt(0))>>>0;let h2=7;for(const c of p+':pitstop')h2=((h2*31)^c.charCodeAt(0))>>>0;return h.toString(36)+h2.toString(36)};
 const pinHash=p=>{let h=5381;for(const c of 'pitstop:'+p)h=((h*33)^c.charCodeAt(0))>>>0;return h.toString(36)};
 const banned=()=>!!uid&&(G.banned||[]).includes(uid);
 const online='local';
@@ -354,18 +356,27 @@ function viewShop(){
   <h2>Garage</h2><p class="note">Your car shows in Highway Dodge and on the board. Titles show under your name.</p>
   <div class="shop">${CARS.map(car).join('')}</div><h2 style="font-size:22px;margin-top:22px">Titles</h2><div class="shop">${TITLES.map(ttl).join('')}</div>`;
 }
-let pinBuf='',pinStage='';
+let pinBuf='',pinStage='',masterMode=false;
 function viewLock(){
   const admin=store.players[store.adminId];
-  if(store.active!==store.adminId)return `<h2>Admin booth</h2><p class="note">Only the admin can open this. Switch to <b>${esc(admin?admin.name:'the admin')}</b> first (tap the name at the top).</p>`;
+  if(masterMode)return `<h2>Master code</h2><p class="note">Enter the 8-digit master code. <b>${esc(me.name)}</b> becomes the admin on this device and picks a new PIN.</p>
+  <div class="pins">${Array.from({length:8},(_,i)=>`<i class="${i<pinBuf.length?'f':''}"></i>`).join('')}</div>
+  <div class="pinpad">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<span></span>':`<button data-pin="${k}" aria-label="${k==='⌫'?'Delete':k}">${k}</button>`).join('')}</div>
+  <div class="row" style="justify-content:center;margin-top:14px"><button class="btn ghost sm" data-adm2="cancel">Cancel</button></div>`;
+  const take=`<div class="row" style="justify-content:center;margin-top:18px"><button class="btn ghost sm" data-adm2="master">Use master code</button></div>`;
+  if(store.active!==store.adminId)return `<h2>Admin booth</h2><p class="note">Only the admin can open this. The admin on this device is <b>${esc(admin?admin.name:'nobody')}</b>.</p><p class="note">Have the master code? Make sure your own name is at the top, then:</p>`+take;
   const setting=!store.pin;
   return `<h2>${setting?'Set your admin PIN':'Admin PIN'}</h2><p class="note">${setting?(pinStage?'Type it again to confirm.':'Pick 4 digits. Anyone without it can\'t open the Admin booth.'):'Enter your 4-digit PIN.'}</p>
   <div class="pins">${[0,1,2,3].map(i=>`<i class="${i<pinBuf.length?'f':''}"></i>`).join('')}</div>
-  <div class="pinpad">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<span></span>':`<button data-pin="${k}" aria-label="${k==='⌫'?'Delete':k}">${k}</button>`).join('')}</div>`;
+  <div class="pinpad">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<span></span>':`<button data-pin="${k}" aria-label="${k==='⌫'?'Delete':k}">${k}</button>`).join('')}</div>${setting?'':'<div class="row" style="justify-content:center;margin-top:18px"><button class="btn ghost sm" data-adm2="master">Forgot PIN? Use master code</button></div>'}`;
 }
 function pinKey(k){
   if(k==='⌫'){pinBuf=pinBuf.slice(0,-1);return render()}
-  if(pinBuf.length>=4)return;pinBuf+=k;render();if(pinBuf.length<4)return;
+  const need=masterMode?8:4;
+  if(pinBuf.length>=need)return;pinBuf+=k;render();if(pinBuf.length<need)return;
+  if(masterMode)return setTimeout(()=>{
+    if(masterHash(pinBuf)===MASTER){store.adminId=store.active;store.pin=null;pinStage='';unlocked=false;save();toast(me.name+' is now the admin. Pick a new PIN')}else toast('Wrong master code');
+    masterMode=false;pinBuf='';renderHdr();render()},150);
   setTimeout(()=>{
     if(!store.pin){if(!pinStage){pinStage=pinBuf;pinBuf=''}else if(pinStage===pinBuf){store.pin=pinHash(pinBuf);unlocked=true;pinStage='';pinBuf='';save();toast('PIN set. Admin unlocked')}else{pinStage='';pinBuf='';toast('PINs didn\'t match. Start again')}}
     else if(pinHash(pinBuf)===store.pin){unlocked=true;pinBuf='';toast('Admin unlocked')}else{pinBuf='';toast('Wrong PIN')}
@@ -388,7 +399,7 @@ function viewAdmin(){
   <div class="panel adm"><h3>Players (${pl.length})</h3>${pl.length?'':'<p class="note">Nobody else yet. Tap your name at the top to add players.</p>'}
    ${pl.map(p=>{const b=(G.banned||[]).includes(p.id),id=esc(p.id);return`<div class="pl"><span class="nm">${esc(p.name)||'Driver'}<small>Lvl ${lvlOf(p.xp)} · ${fmt(p.coins)} coins${b?' · benched':''}</small></span>
     <button class="btn sm ghost" data-gift="${id}" data-amt="100">+100</button><button class="btn sm ghost" data-gift="${id}" data-amt="1000">+1k</button><button class="btn sm ghost" data-gift="${id}" data-amt="-100">−100</button>
-    <button class="btn sm ${b?'':'ghost'}" data-ban="${id}">${b?'Unbench':'Bench'}</button><button class="btn sm red" data-reset="${id}">Reset</button><button class="btn sm red" data-del="${id}">Remove</button></div>`}).join('')}</div>
+    <button class="btn sm ${b?'':'ghost'}" data-ban="${id}">${b?'Unbench':'Bench'}</button><button class="btn sm red" data-reset="${id}">Reset</button><button class="btn sm red" data-del="${id}">Remove</button><button class="btn sm ghost" data-mkadm="${id}">Make admin</button></div>`}).join('')}</div>
   <div class="row"><button class="btn ghost" data-adm="lock">Lock admin</button><button class="btn ghost" data-adm="newpin">Change PIN</button></div>`;
 }
 
@@ -406,6 +417,8 @@ $('#view').addEventListener('click',e=>{
   else if(t.dataset.adm)adm(t.dataset.adm);
   else if(t.dataset.mult)setG({mult:+t.dataset.mult});
   else if(t.dataset.pin!=null)pinKey(t.dataset.pin);
+  else if(t.dataset.adm2){masterMode=t.dataset.adm2==='master';pinBuf='';render()}
+  else if(t.dataset.mkadm&&isOwner()){const k='m'+t.dataset.mkadm;if(armed!==k){armed=k;t.textContent='Sure? You lose admin';return}const p=store.players[t.dataset.mkadm];if(p){store.adminId=t.dataset.mkadm;store.pin=null;unlocked=false;me.god=false;save();renderHdr();render();toast(p.name+' is the admin now')}}
   else if(t.id==='addP')openPlayers();
   else if(t.dataset.gift&&isOwner()){const p=store.players[t.dataset.gift];if(p){p.coins=Math.max(0,p.coins+(+t.dataset.amt));save();render();toast((+t.dataset.amt>0?'Gave ':'Took ')+fmt(Math.abs(+t.dataset.amt))+' coins')}}
   else if(t.dataset.del&&isOwner()){const k='d'+t.dataset.del;if(armed!==k){armed=k;t.textContent='Sure?';return}delete store.players[t.dataset.del];save();render();toast('Player removed')}
