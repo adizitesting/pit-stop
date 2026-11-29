@@ -187,6 +187,7 @@ label.f{display:block;font-size:13px;color:var(--mute);font-weight:700;margin:8p
 }
 .share{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:12px;padding:10px 12px;background:#111216;border-radius:10px;font-size:14px;color:var(--mute)}
 .share .code{color:var(--y);font-size:17px;letter-spacing:.05em;user-select:all;white-space:nowrap}
+.warn{background:#3a1d1b;border:1px solid #6b2a25;color:#ffd6d2;border-radius:12px;padding:10px 12px;font-size:14px;margin:0 0 12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -222,6 +223,10 @@ label.f{display:block;font-size:13px;color:var(--mute);font-weight:700;margin:8p
   <form id="nameForm"><input id="nameIn" maxlength="16" placeholder="New player name" autocomplete="off"><div class="row" style="margin-top:10px"><button class="btn" type="submit">Add player</button><button class="btn ghost" type="button" id="pmClose">Close</button></div></form>
 </div></div>
 <div class="toast" id="toast"></div>
+<script src="vendor/firebase-app-compat.js"></script>
+<script src="vendor/firebase-auth-compat.js"></script>
+<script src="vendor/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
 
 <script>
 {
@@ -262,7 +267,11 @@ const defaultG=()=>({msg:'',mult:1,drop:null,challenge:null,banned:[]});
 let store={players:{},active:null,adminId:null,pin:null,G:defaultG()};
 let me=defaultMe(),G=store.G,unlocked=false;
 let uid=null;
-const isOwner=()=>unlocked&&store.active===store.adminId;
+let fdb=null,fuid=null,online='connecting',serverAdmin=false,remote=[],why='';
+const cloud=()=>online==='cloud';
+const keyOf=pid=>cloud()?fuid+'_'+pid:pid;
+const localPid=key=>!cloud()?(store.players[key]?key:null):(String(key).startsWith(fuid+'_')?String(key).slice(fuid.length+1):null);
+const isOwner=()=>unlocked&&store.active===store.adminId&&(!cloud()||serverAdmin);
 let tab='play',audio=null,spinning=false;
 
 /* ---------- storage ---------- */
@@ -271,7 +280,18 @@ function load(){try{const d=JSON.parse(localStorage.getItem(LS)||'null');if(d&&d
   for(const id in store.players)store.players[id]=Object.assign(defaultMe(),store.players[id]);
   if(!store.players[store.active])store.active=Object.keys(store.players)[0]||null;
   G=store.G;uid=store.active;me=uid?store.players[uid]:defaultMe()}
-function save(){try{localStorage.setItem(LS,JSON.stringify(store))}catch(e){toast('Couldn\'t save: storage is full or blocked')}renderHdr()}
+const dirty=new Set();let flushing=false,flushT=0;
+function save(pids){try{localStorage.setItem(LS,JSON.stringify(store))}catch(e){toast('Couldn\'t save: storage is full or blocked')}renderHdr();
+  if(uid)dirty.add(uid);if(pids)pids.forEach(x=>dirty.add(x));clearTimeout(flushT);flushT=setTimeout(flush,800)}
+const PKEYS=['name','coins','xp','best','owned','car','title','claimed','bingo','spinAt','games','god'];
+function payload(pl){const o={};for(const k of PKEYS)o[k]=pl[k];o.claimed=(pl.claimed||[]).slice(-40);o.coins=Math.max(0,Math.round(+pl.coins||0));o.xp=Math.max(0,Math.round(+pl.xp||0));o.name=String(pl.name||'').slice(0,16);o.god=!!pl.god;o.updated=Date.now();return o}
+async function flush(){
+  if(!cloud()||flushing)return;flushing=true;
+  try{for(const pid of [...dirty]){dirty.delete(pid);const pl=store.players[pid];if(!pl)continue;
+    if(G.banned&&G.banned.includes(keyOf(pid)))continue;
+    try{await fdb.doc('pitstop_players/'+fuid+'_'+pid).set(payload(pl))}catch(e){if(!String(e&&e.code).includes('permission'))dirty.add(pid)}}}
+  finally{flushing=false}
+}
 function switchTo(id){store.active=id;uid=id;me=store.players[id];if(id!==store.adminId)unlocked=false;save();renderBanners();render()}
 function addPlayer(name){const id=newId();store.players[id]=Object.assign(defaultMe(),{name});if(!store.adminId)store.adminId=id;switchTo(id)}
 const MASTER='1cb78l3kp4aju';
@@ -297,8 +317,7 @@ function redeem(raw){
   store.G=G;save();applyGame();
 }
 const pinHash=p=>{let h=5381;for(const c of 'pitstop:'+p)h=((h*33)^c.charCodeAt(0))>>>0;return h.toString(36)};
-const banned=()=>!!uid&&(G.banned||[]).includes(uid);
-const online='local';
+const banned=()=>!!uid&&(G.banned||[]).includes(keyOf(uid));
 
 /* ---------- level ---------- */
 const lvlOf=xp=>Math.floor(Math.sqrt(xp/40))+1;
@@ -328,7 +347,15 @@ $('#banners').addEventListener('click',e=>{
   const amt=Math.max(0,Math.min(100000,+G.drop.amount||0));
   me.claimed.push(G.drop.id);me.coins+=amt;save();renderBanners();toast('+'+fmt(amt)+' coins grabbed!');
 });
-function applyGame(){renderHdr();renderBanners();render()}
+function applyGame(){
+  if(cloud()&&G.gifts){const touched=[];
+    for(const pid in store.players){const g=G.gifts[fuid+'_'+pid],pl=store.players[pid];
+      if(g&&g.id&&!pl.claimed.includes(g.id)){
+        if(g.reset){store.players[pid]=Object.assign(defaultMe(),{name:pl.name,claimed:[...pl.claimed,g.id]});if(pid===uid)me=store.players[pid];toast(pl.name+' was reset by the admin')}
+        else{pl.claimed.push(g.id);const a=Math.round(+g.amount||0);pl.coins=Math.max(0,pl.coins+a);toast(a>=0?'Admin sent '+pl.name+' '+fmt(a)+' coins!':'Admin took '+fmt(-a)+' coins from '+pl.name)}
+        touched.push(pid)}}
+    if(touched.length)save(touched)}
+  renderHdr();renderBanners();soft()}
 
 /* ---------- views ---------- */
 function render(){
@@ -342,7 +369,7 @@ function render(){
   fillText();
 }
 function soft(){const a=document.activeElement;if(a&&a.closest&&a.closest('#view')&&/INPUT|SELECT/.test(a.tagName))return;if(spinning)return;render()}
-function fillText(){document.querySelectorAll('[data-txt]').forEach(el=>{el.textContent=el.dataset.txt;el.removeAttribute('data-txt')})}
+function fillText(){const w=document.getElementById('whyBox');if(w)w.textContent=why;document.querySelectorAll('[data-txt]').forEach(el=>{el.textContent=el.dataset.txt;el.removeAttribute('data-txt')})}
 function chalText(c){const g=GAMES.find(x=>x.id===c.game);if(!g)return'';return(g.better==='low'?'Under ':'Hit ')+fmt(c.target)+' '+g.unit+' in '+g.name}
 function viewPlay(){
   const c=G.challenge,done=c&&me.claimed.includes(c.id);
@@ -352,7 +379,7 @@ function viewPlay(){
   for(const cat of ['Action','Quick','Brain']){h+='<div class="cat">'+cat+'</div><div class="exits">'+GAMES.filter(g=>g.cat===cat).map(g=>{n++;const b=me.best[g.id];return`<button class="exit${g.id==='dodge'?' wide':''}" data-game="${g.id}"><span class="tag">EXIT ${n}</span><b>${g.name}</b><small>${g.desc}</small><span class="best">${b!=null?'Best '+fmt(b)+' '+g.unit:'No score yet'}</span></button>`}).join('')+'</div>'}
   const ready=Date.now()>=me.spinAt;
   h+=`<div class="panel"><h3>Toll Booth Spin</h3><p class="note">A free spin every 20 minutes. Prizes from 5 up to 1,000 coins.</p><button class="btn" id="spin" ${ready?'':'disabled'}>${ready?'Spin for coins':'Next spin '+cd(me.spinAt)}</button> <span id="spinOut" style="font-weight:900;margin-left:8px"></span></div>`;
-  h+=`<div class="panel"><h3>Got a code from the admin?</h3><p class="note">Challenges, coin drops and boosts from another device.</p><form id="codeF" class="row"><input id="codeIn" placeholder="C-0-DW-5K-…" autocomplete="off" autocapitalize="characters" spellcheck="false" style="flex:1 1 180px;text-transform:uppercase;font-weight:800;letter-spacing:.04em"><button class="btn" type="submit">Redeem</button></form></div>`;
+  if(!cloud())h+=`<div class="panel"><h3>Got a code from the admin?</h3><p class="note">Challenges, coin drops and boosts from another device.</p><form id="codeF" class="row"><input id="codeIn" placeholder="C-0-DW-5K-…" autocomplete="off" autocapitalize="characters" spellcheck="false" style="flex:1 1 180px;text-transform:uppercase;font-weight:800;letter-spacing:.04em"><button class="btn" type="submit">Redeem</button></form></div>`;
   if(me.name)h+=`<p class="note">${fmt(me.games)} games played as <span data-txt="${esc(me.name)}"></span>. Tap your name up top to pass it around.</p>`;
   return h;
 }
@@ -365,11 +392,18 @@ function viewBingo(){
   <div class="bingo">${B.cells.map((s,i)=>`<button class="cell${s===-1?' free':''}${B.marked[i]?' on':''}" data-cell="${i}">${s===-1?'FREE':esc(SPOTS[s])}</button>`).join('')}</div>
   <div class="row" style="margin-top:12px"><span class="note" style="margin:0;flex:1">${B.lines.length} line${B.lines.length===1?'':'s'} so far</span><button class="btn ghost" id="newCard">New card</button></div>`;
 }
+function boardList(){
+  const m=new Map();
+  if(cloud())for(const r of remote)m.set(r.key,r);
+  for(const pid in store.players){const k=keyOf(pid);m.set(k,{...store.players[pid],key:k,pid})}
+  return [...m.values()].map(p=>({...p,xp:Math.max(0,+p.xp||0),coins:Math.max(0,+p.coins||0),best:p.best||{}})).sort((a,b)=>b.xp-a.xp);
+}
 function viewBoard(){
-  const list=Object.entries(store.players).map(([id,p])=>({id,...p})).sort((a,b)=>b.xp-a.xp);
-  return `<h2>Leaderboard</h2><p class="note">Everyone who plays on this device. Tap a name to switch to them.</p>
-  <ol class="lb">${list.map((p,i)=>`<li class="${p.id===uid?'me':''}" data-sw="${esc(p.id)}" style="cursor:pointer"><span class="rk">${i+1}</span><span class="dot" style="background:${carColor(p.car)}"></span><span class="nm">${esc(p.name)||'Driver'}${p.id===store.adminId?' ★':''}<small>${esc(titleName(p.title))} · Lvl ${lvlOf(p.xp)}${(G.banned||[]).includes(p.id)?' · benched':''}</small></span><span class="xp">${fmt(p.xp)} XP<small>${fmt(p.best.dodge||0)} m dodge</small></span></li>`).join('')}</ol>
-  <div class="row" style="margin-top:12px"><button class="btn ghost" id="addP">Add a player</button></div>`;
+  const list=boardList().slice(0,100),ben=G.banned||[];
+  const status=cloud()?'Live: everyone on every phone and iPad. Tap one of your own players to switch.':online==='connecting'?'Connecting to the live board…':'Offline: showing players on this device.';
+  return `<h2>Leaderboard</h2><p class="note">${status}</p>${why&&!cloud()?'<div class="warn" id="whyBox"></div>':''}
+  <ol class="lb">${list.map((p,i)=>`<li class="${p.pid===uid?'me':''}" ${p.pid?`data-sw="${esc(p.pid)}" style="cursor:pointer"`:''}><span class="rk">${i+1}</span><span class="dot" style="background:${carColor(p.car)}"></span><span class="nm">${esc(p.name)||'Driver'}${p.pid&&p.pid===store.adminId&&(!cloud()||serverAdmin)?' ★':''}<small>${esc(titleName(p.title))} · Lvl ${lvlOf(p.xp)}${ben.includes(p.key)?' · benched':''}${p.pid&&cloud()?' · this device':''}</small></span><span class="xp">${fmt(p.xp)} XP<small>${fmt(+p.best.dodge||0)} m dodge</small></span></li>`).join('')}</ol>
+  <div class="row" style="margin-top:12px"><button class="btn ghost" id="addP">Add a player on this device</button></div>`;
 }
 function carSvg(c){return`<svg viewBox="0 0 120 70"><rect x="0" y="52" width="120" height="18" fill="#2b2d33"/><path d="M14 46 24 26q4-6 12-6h40q8 0 13 6l14 20z" fill="${c}"/><rect x="8" y="40" width="104" height="16" rx="6" fill="${c}"/><path d="M34 26h18v14H28zM58 26h18l10 14H58z" fill="#13151a" opacity=".8"/><circle cx="32" cy="58" r="9" fill="#111"/><circle cx="88" cy="58" r="9" fill="#111"/><circle cx="32" cy="58" r="3" fill="#777"/><circle cx="88" cy="58" r="3" fill="#777"/><rect x="104" y="44" width="8" height="5" rx="2" fill="#fff6c4"/></svg>`}
 function viewShop(){
@@ -382,11 +416,12 @@ function viewShop(){
 let pinBuf='',pinStage='',masterMode=false;
 function viewLock(){
   const admin=store.players[store.adminId];
-  if(masterMode)return `<h2>Master code</h2><p class="note">Enter the 8-digit master code. <b>${esc(me.name)}</b> becomes the admin on this device and picks a new PIN.</p>
+  if(masterMode)return `<h2>Master code</h2><p class="note">Enter the 8-digit master code. <b>${esc(me.name)}</b> becomes the admin${cloud()?' of the whole arcade':' on this device'} and picks a new PIN.</p>
   <div class="pins">${Array.from({length:8},(_,i)=>`<i class="${i<pinBuf.length?'f':''}"></i>`).join('')}</div>
   <div class="pinpad">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<span></span>':`<button data-pin="${k}" aria-label="${k==='⌫'?'Delete':k}">${k}</button>`).join('')}</div>
   <div class="row" style="justify-content:center;margin-top:14px"><button class="btn ghost sm" data-adm2="cancel">Cancel</button></div>`;
   const take=`<div class="row" style="justify-content:center;margin-top:18px"><button class="btn ghost sm" data-adm2="master">Use master code</button></div>`;
+  if(cloud()&&!serverAdmin)return `<h2>Admin booth</h2><p class="note">Admin is locked. Only the person with the master code can run the arcade.</p><p class="note">That's you? Make sure your own name is at the top, then:</p>`+take;
   if(store.active!==store.adminId)return `<h2>Admin booth</h2><p class="note">Only the admin can open this. The admin on this device is <b>${esc(admin?admin.name:'nobody')}</b>.</p><p class="note">Have the master code? Make sure your own name is at the top, then:</p>`+take;
   const setting=!store.pin;
   return `<h2>${setting?'Set your admin PIN':'Admin PIN'}</h2><p class="note">${setting?(pinStage?'Type it again to confirm.':'Pick 4 digits. Anyone without it can\'t open the Admin booth.'):'Enter your 4-digit PIN.'}</p>
@@ -397,6 +432,9 @@ function pinKey(k){
   if(k==='⌫'){pinBuf=pinBuf.slice(0,-1);return render()}
   const need=masterMode?8:4;
   if(pinBuf.length>=need)return;pinBuf+=k;render();if(pinBuf.length<need)return;
+  if(masterMode&&cloud()){const code=pinBuf;masterMode=false;pinBuf='';render();
+    fdb.doc('pitstop_admins/'+fuid).set({code}).then(()=>{serverAdmin=true;store.adminId=store.active;store.pin=null;pinStage='';unlocked=false;save();toast(me.name+' is now the admin. Pick a new PIN');renderHdr();render()},
+      e=>{toast(String(e&&e.code).includes('permission')?'Wrong master code':'Couldn\'t reach the server. Try again')});return}
   if(masterMode)return setTimeout(()=>{
     if(masterHash(pinBuf)===MASTER){store.adminId=store.active;store.pin=null;pinStage='';unlocked=false;save();toast(me.name+' is now the admin. Pick a new PIN')}else toast('Wrong master code');
     masterMode=false;pinBuf='';renderHdr();render()},150);
@@ -407,22 +445,22 @@ function pinKey(k){
 }
 function viewAdmin(){
   const c=G.challenge||{};
-  const pl=Object.entries(store.players).filter(([id])=>id!==store.adminId).map(([id,p])=>({id,...p}));
-  return `<h2>Admin booth</h2><p class="note">Changes apply to everyone on this device right away. For other phones or iPads, send them the code shown under a challenge, drop or boost.</p>
+  const pl=boardList().filter(p=>p.pid!==store.adminId);
+  return `<h2>Admin booth</h2><p class="note">${cloud()?'Live: changes reach every phone and iPad right away.':'Offline: changes apply to this device. For other devices, send the code shown under a challenge, drop or boost.'}</p>
   <div class="adm-wrap"><div class="panel"><h3>Your powers</h3><div class="row">
    <button class="btn ${me.god?'':'ghost'}" data-adm="god">${me.god?'God mode ON':'God mode OFF'}</button>
    <button class="btn ghost" data-adm="cash">+1,000 coins</button><button class="btn ghost" data-adm="xp">+1,000 XP</button><button class="btn ghost" data-adm="unlock">Unlock garage</button><button class="btn ghost" data-adm="spin">Reset my spin</button></div>
    <p class="note" style="margin:8px 0 0">God mode makes you crash-proof in Highway Dodge.</p></div>
   <div class="panel"><h3>Announcement</h3><input id="aMsg" maxlength="120" placeholder="Shows at the top for everyone"><div class="row" style="margin-top:8px"><button class="btn" data-adm="msg">Post</button><button class="btn ghost" data-adm="clearmsg">Clear</button></div></div>
-  <div class="panel"><h3>Coin boost</h3><p class="note">Multiplies coins from every game.</p><div class="seg">${[1,2,3,5,10].map(m=>`<button class="btn sm ${G.mult===m?'on':'ghost'}" data-mult="${m}">${m}×</button>`).join('')}</div>${codeFor('B')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('B')}</b></span><button class="btn sm ghost" data-copy="${codeFor('B')}">Copy</button></div>`:''}</div>
-  <div class="panel"><h3>Coin drop</h3><p class="note">Every player gets a Grab button, once per drop.</p><div class="row"><input id="aDrop" type="number" inputmode="numeric" value="100" style="width:120px;flex:none"><button class="btn" data-adm="drop">Drop it</button></div>${codeFor('D')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('D')}</b></span><button class="btn sm ghost" data-copy="${codeFor('D')}">Copy</button></div>`:''}</div>
+  <div class="panel"><h3>Coin boost</h3><p class="note">Multiplies coins from every game.</p><div class="seg">${[1,2,3,5,10].map(m=>`<button class="btn sm ${G.mult===m?'on':'ghost'}" data-mult="${m}">${m}×</button>`).join('')}</div>${!cloud()&&codeFor('B')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('B')}</b></span><button class="btn sm ghost" data-copy="${codeFor('B')}">Copy</button></div>`:''}</div>
+  <div class="panel"><h3>Coin drop</h3><p class="note">Every player gets a Grab button, once per drop.</p><div class="row"><input id="aDrop" type="number" inputmode="numeric" value="100" style="width:120px;flex:none"><button class="btn" data-adm="drop">Drop it</button></div>${!cloud()&&codeFor('D')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('D')}</b></span><button class="btn sm ghost" data-copy="${codeFor('D')}">Copy</button></div>`:''}</div>
   <div class="panel"><h3>Challenge</h3><label class="f" for="aCg">Game</label><select id="aCg">${GAMES.map(g=>`<option value="${g.id}" ${c.game===g.id?'selected':''}>${g.name} (${g.better==='low'?'under':'at least'} … ${g.unit})</option>`).join('')}</select>
    <div class="grid2"><div><label class="f" for="aCt">Target</label><input id="aCt" type="number" inputmode="numeric" value="${+c.target||500}"></div><div><label class="f" for="aCr">Reward coins</label><input id="aCr" type="number" inputmode="numeric" value="${+c.reward||200}"></div></div>
-   <div class="row" style="margin-top:10px"><button class="btn" data-adm="chal">Post challenge</button><button class="btn ghost" data-adm="clearchal">Remove</button></div>${codeFor('C')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('C')}</b></span><button class="btn sm ghost" data-copy="${codeFor('C')}">Copy</button></div>`:''}</div></div>
-  <div class="panel adm"><h3>Players (${pl.length})</h3>${pl.length?'':'<p class="note">Nobody else yet. Tap your name at the top to add players.</p>'}
-   ${pl.map(p=>{const b=(G.banned||[]).includes(p.id),id=esc(p.id);return`<div class="pl"><span class="nm">${esc(p.name)||'Driver'}<small>Lvl ${lvlOf(p.xp)} · ${fmt(p.coins)} coins${b?' · benched':''}</small></span>
+   <div class="row" style="margin-top:10px"><button class="btn" data-adm="chal">Post challenge</button><button class="btn ghost" data-adm="clearchal">Remove</button></div>${!cloud()&&codeFor('C')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('C')}</b></span><button class="btn sm ghost" data-copy="${codeFor('C')}">Copy</button></div>`:''}</div></div>
+  <div class="panel adm"><h3>Players (${pl.length})</h3>${pl.length?'':'<p class="note">Nobody else yet. Share the link, or tap your name at the top to add players on this device.</p>'}
+   ${pl.map(p=>{const b=(G.banned||[]).includes(p.key),id=esc(p.key);return`<div class="pl"><span class="nm">${esc(p.name)||'Driver'}<small>Lvl ${lvlOf(p.xp)} · ${fmt(p.coins)} coins${b?' · benched':''}${p.pid&&cloud()?' · this device':''}</small></span>
     <button class="btn sm ghost" data-gift="${id}" data-amt="100">+100</button><button class="btn sm ghost" data-gift="${id}" data-amt="1000">+1k</button><button class="btn sm ghost" data-gift="${id}" data-amt="-100">−100</button>
-    <button class="btn sm ${b?'':'ghost'}" data-ban="${id}">${b?'Unbench':'Bench'}</button><button class="btn sm red" data-reset="${id}">Reset</button><button class="btn sm red" data-del="${id}">Remove</button><button class="btn sm ghost" data-mkadm="${id}">Make admin</button></div>`}).join('')}</div>
+    <button class="btn sm ${b?'':'ghost'}" data-ban="${id}">${b?'Unbench':'Bench'}</button><button class="btn sm red" data-reset="${id}">Reset</button>${p.pid?`<button class="btn sm red" data-del="${id}">Remove</button>`:''}${p.pid&&!cloud()?`<button class="btn sm ghost" data-mkadm="${id}">Make admin</button>`:''}</div>`}).join('')}</div>
   <div class="row"><button class="btn ghost" data-adm="lock">Lock admin</button><button class="btn ghost" data-adm="newpin">Change PIN</button></div>`;
 }
 
@@ -439,16 +477,22 @@ $('#view').addEventListener('click',e=>{
   else if(t.id==='newCard'){if(armed!==t.id){armed=t.id;t.textContent='Tap again to confirm';return}me.bingo=newCard();save();render()}
   else if(t.dataset.buy)buy(t.dataset.buy);
   else if(t.dataset.adm)adm(t.dataset.adm);
-  else if(t.dataset.mult)setG({mult:+t.dataset.mult});
+  else if(t.dataset.mult&&isOwner())setG({mult:+t.dataset.mult});
   else if(t.dataset.pin!=null)pinKey(t.dataset.pin);
   else if(t.dataset.copy){const c=t.dataset.copy;(navigator.clipboard?navigator.clipboard.writeText(c):Promise.reject()).then(()=>toast('Code copied'),()=>toast('Code: '+c))}
   else if(t.dataset.adm2){masterMode=t.dataset.adm2==='master';pinBuf='';render()}
   else if(t.dataset.mkadm&&isOwner()){const k='m'+t.dataset.mkadm;if(armed!==k){armed=k;t.textContent='Sure? You lose admin';return}const p=store.players[t.dataset.mkadm];if(p){store.adminId=t.dataset.mkadm;store.pin=null;unlocked=false;me.god=false;save();renderHdr();render();toast(p.name+' is the admin now')}}
   else if(t.id==='addP')openPlayers();
-  else if(t.dataset.gift&&isOwner()){const p=store.players[t.dataset.gift];if(p){p.coins=Math.max(0,p.coins+(+t.dataset.amt));save();render();toast((+t.dataset.amt>0?'Gave ':'Took ')+fmt(Math.abs(+t.dataset.amt))+' coins')}}
-  else if(t.dataset.del&&isOwner()){const k='d'+t.dataset.del;if(armed!==k){armed=k;t.textContent='Sure?';return}delete store.players[t.dataset.del];save();render();toast('Player removed')}
-  else if(t.dataset.ban){const id=t.dataset.ban,b=G.banned||[];setG({banned:b.includes(id)?b.filter(x=>x!==id):[...b,id]})}
-  else if(t.dataset.reset&&isOwner()){const k='r'+t.dataset.reset;if(armed!==k){armed=k;t.textContent='Sure?';return}const p=store.players[t.dataset.reset];if(p){store.players[t.dataset.reset]=Object.assign(defaultMe(),{name:p.name});save();render();toast(p.name+' was reset')}}
+  else if(t.dataset.gift&&isOwner()){const key=t.dataset.gift,a=+t.dataset.amt,pid=localPid(key);
+    if(pid&&store.players[pid]){const pl=store.players[pid];pl.coins=Math.max(0,pl.coins+a);save([pid]);render()}
+    else setG({gifts:{...(G.gifts||{}),[key]:{id:shortId(),amount:a}}});
+    toast((a>0?'Gave ':'Took ')+fmt(Math.abs(a))+' coins')}
+  else if(t.dataset.del&&isOwner()){const key=t.dataset.del,k='d'+key;if(armed!==k){armed=k;t.textContent='Sure?';return}const pid=localPid(key);if(!pid)return;
+    delete store.players[pid];if(cloud())fdb.doc('pitstop_players/'+fuid+'_'+pid).delete().catch(()=>{});save();render();toast('Player removed')}
+  else if(t.dataset.ban&&isOwner()){const id=t.dataset.ban,b=G.banned||[];setG({banned:b.includes(id)?b.filter(x=>x!==id):[...b,id]})}
+  else if(t.dataset.reset&&isOwner()){const key=t.dataset.reset,k='r'+key;if(armed!==k){armed=k;t.textContent='Sure?';return}const pid=localPid(key);
+    if(pid&&store.players[pid]){const pl=store.players[pid];store.players[pid]=Object.assign(defaultMe(),{name:pl.name});save([pid]);render();toast(pl.name+' was reset')}
+    else{setG({gifts:{...(G.gifts||{}),[key]:{id:shortId(),reset:true}}});toast('Reset sent')}}
   armed=null;
 });
 function markCell(i){
@@ -488,7 +532,9 @@ function adm(a){
   if(a==='clearchal')setG({challenge:null});
   save();render();
 }
-function setG(patch){if(!isOwner())return;G=Object.assign(G,patch);store.G=G;save();applyGame()}
+let gq=Promise.resolve();
+function setG(patch){if(!isOwner())return;G=Object.assign({},G,patch);store.G=G;save();applyGame();
+  if(cloud()){const snap=JSON.parse(JSON.stringify(G));gq=gq.then(()=>fdb.doc('pitstop/state').set(snap)).catch(e=>toast(String(e&&e.code).includes('permission')?'The server says you\'re not admin. Use the master code again':'Admin change didn\'t reach the server'))}}
 
 /* ---------- toast ---------- */
 let tt=0;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2200)}
@@ -863,6 +909,28 @@ $('#hName').parentElement.addEventListener('click',openPlayers);
 setInterval(()=>{const b=$('#spin');if(!b||spinning)return;if(Date.now()<me.spinAt)b.textContent='Next spin '+cd(me.spinAt);else if(b.disabled)render()},1000);
 load();renderHdr();renderBanners();render();
 if(!uid)openPlayers();
+function goLocal(msg){online='local';why=msg||'';renderHdr();renderBanners();render()}
+(async()=>{
+  const cfg=window.PITSTOP_FIREBASE;
+  if(!window.firebase||!cfg||!cfg.apiKey)return goLocal('');
+  let auth;
+  try{firebase.initializeApp(cfg);auth=firebase.auth();fdb=firebase.firestore();
+    await new Promise(r=>{const un=auth.onAuthStateChanged(()=>{un();r()})});
+    if(!auth.currentUser)await auth.signInAnonymously();
+    fuid=auth.currentUser.uid;
+  }catch(e){const c=String(e&&e.code||'');return goLocal(/operation-not-allowed|admin-restricted/.test(c)?'Live board setup isn\'t finished: turn on Anonymous sign-in in Firebase.':c.includes('network')?'You\'re offline. Progress is saved here and syncs next time you\'re online.':'Couldn\'t reach the live board. ['+(c||'error')+']')}
+  const t=setTimeout(()=>{if(online==='connecting')goLocal('Can\'t reach the live board right now. Progress is saved on this device.')},10000);
+  const fail=e=>{clearTimeout(t);const c=String(e&&e.code||'');if(online!=='cloud')goLocal(c.includes('permission')?'The server refused access: the Pit Stop rules haven\'t been published in Firebase yet. [permission-denied]':'Can\'t reach the live board right now. ['+(c||'error')+']')};
+  try{const a=await fdb.doc('pitstop_admins/'+fuid).get();serverAdmin=a.exists}catch(e){serverAdmin=false}
+  if(!serverAdmin){try{const cd=await fdb.doc('coaches/'+fuid).get();serverAdmin=cd.exists&&(cd.data()||{}).role==='head'}catch(e){}}
+  fdb.doc('pitstop/state').onSnapshot(sn=>{clearTimeout(t);
+    const first=online!=='cloud';online='cloud';why='';
+    G=Object.assign(defaultG(),{gifts:{}},sn.exists?sn.data():{});G.mult=Math.max(1,Math.min(10,+G.mult||1));store.G=G;
+    try{localStorage.setItem(LS,JSON.stringify(store))}catch(e){}
+    if(first){for(const pid in store.players)dirty.add(pid);flush()}
+    applyGame()},fail);
+  fdb.collection('pitstop_players').orderBy('xp','desc').limit(100).onSnapshot(sn=>{remote=sn.docs.map(d=>({key:d.id,...d.data()}));if(tab==='board'||tab==='admin')soft()},()=>{});
+})();
 }
 </script>
 <script>if('serviceWorker' in navigator&&window.isSecureContext)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))</script>
