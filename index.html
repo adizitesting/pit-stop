@@ -185,6 +185,8 @@ label.f{display:block;font-size:13px;color:var(--mute);font-weight:700;margin:8p
 @media(min-width:1000px){
   .adm-wrap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;align-items:start}
 }
+.share{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:12px;padding:10px 12px;background:#111216;border-radius:10px;font-size:14px;color:var(--mute)}
+.share .code{color:var(--y);font-size:17px;letter-spacing:.05em;user-select:all;white-space:nowrap}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -274,6 +276,26 @@ function switchTo(id){store.active=id;uid=id;me=store.players[id];if(id!==store.
 function addPlayer(name){const id=newId();store.players[id]=Object.assign(defaultMe(),{name});if(!store.adminId)store.adminId=id;switchTo(id)}
 const MASTER='1cb78l3kp4aju';
 const masterHash=p=>{let h=5381;for(const c of 'pitstop-master:'+p)h=((h*33)^c.charCodeAt(0))>>>0;let h2=7;for(const c of p+':pitstop')h2=((h2*31)^c.charCodeAt(0))>>>0;return h.toString(36)+h2.toString(36)};
+const shortId=()=>'k'+rand(36**4).toString(36);
+const CODE_SALT='pit-stop-road';
+const ck=str=>{let h=7;for(const c of CODE_SALT+str)h=((h*31)^c.charCodeAt(0))>>>0;return(h%1296).toString(36).padStart(2,'0').toUpperCase()};
+function makeCode(kind,parts){const body=[kind,...parts.map(n=>Math.max(0,Math.round(+n)).toString(36))].join('-').toUpperCase();return body+'-'+ck(body)}
+const idNum=id=>parseInt(String(id||'k0').slice(1),36)||0;
+function readCode(raw){const t=String(raw).trim().toUpperCase().replace(/[\s_]+/g,'');const i=t.lastIndexOf('-');if(i<1)return null;const body=t.slice(0,i);if(ck(body)!==t.slice(i+1))return null;const [kind,...p]=body.split('-');const n=p.map(x=>parseInt(x,36));return n.some(isNaN)?null:{kind,n}}
+function codeFor(kind){
+  if(kind==='C'&&G.challenge){const gi=GAMES.findIndex(g=>g.id===G.challenge.game);return gi<0?'':makeCode('C',[gi,G.challenge.target,G.challenge.reward,idNum(G.challenge.id)])}
+  if(kind==='D'&&G.drop)return makeCode('D',[G.drop.amount,idNum(G.drop.id)]);
+  if(kind==='B')return makeCode('B',[G.mult||1]);
+  return ''}
+function redeem(raw){
+  const c=readCode(raw);if(!c)return toast('That code doesn\'t look right. Check it and try again');
+  const n=c.n;
+  if(c.kind==='C'&&n.length===4&&GAMES[n[0]]){G.challenge={id:'k'+n[3].toString(36),game:GAMES[n[0]].id,target:Math.max(1,n[1]),reward:Math.min(100000,n[2])};toast('Challenge added: '+chalText(G.challenge))}
+  else if(c.kind==='D'&&n.length===2){G.drop={id:'k'+n[1].toString(36),amount:Math.min(100000,Math.max(1,n[0]))};toast('Coin drop added. Tap Grab!')}
+  else if(c.kind==='B'&&n.length===1){G.mult=Math.max(1,Math.min(10,n[0]));toast(G.mult>1?G.mult+'× coin boost is on':'Coin boost turned off')}
+  else return toast('That code doesn\'t look right. Check it and try again');
+  store.G=G;save();applyGame();
+}
 const pinHash=p=>{let h=5381;for(const c of 'pitstop:'+p)h=((h*33)^c.charCodeAt(0))>>>0;return h.toString(36)};
 const banned=()=>!!uid&&(G.banned||[]).includes(uid);
 const online='local';
@@ -330,6 +352,7 @@ function viewPlay(){
   for(const cat of ['Action','Quick','Brain']){h+='<div class="cat">'+cat+'</div><div class="exits">'+GAMES.filter(g=>g.cat===cat).map(g=>{n++;const b=me.best[g.id];return`<button class="exit${g.id==='dodge'?' wide':''}" data-game="${g.id}"><span class="tag">EXIT ${n}</span><b>${g.name}</b><small>${g.desc}</small><span class="best">${b!=null?'Best '+fmt(b)+' '+g.unit:'No score yet'}</span></button>`}).join('')+'</div>'}
   const ready=Date.now()>=me.spinAt;
   h+=`<div class="panel"><h3>Toll Booth Spin</h3><p class="note">A free spin every 20 minutes. Prizes from 5 up to 1,000 coins.</p><button class="btn" id="spin" ${ready?'':'disabled'}>${ready?'Spin for coins':'Next spin '+cd(me.spinAt)}</button> <span id="spinOut" style="font-weight:900;margin-left:8px"></span></div>`;
+  h+=`<div class="panel"><h3>Got a code from the admin?</h3><p class="note">Challenges, coin drops and boosts from another device.</p><form id="codeF" class="row"><input id="codeIn" placeholder="C-0-DW-5K-…" autocomplete="off" autocapitalize="characters" spellcheck="false" style="flex:1 1 180px;text-transform:uppercase;font-weight:800;letter-spacing:.04em"><button class="btn" type="submit">Redeem</button></form></div>`;
   if(me.name)h+=`<p class="note">${fmt(me.games)} games played as <span data-txt="${esc(me.name)}"></span>. Tap your name up top to pass it around.</p>`;
   return h;
 }
@@ -385,17 +408,17 @@ function pinKey(k){
 function viewAdmin(){
   const c=G.challenge||{};
   const pl=Object.entries(store.players).filter(([id])=>id!==store.adminId).map(([id,p])=>({id,...p}));
-  return `<h2>Admin booth</h2><p class="note">Changes apply to everyone on this device right away.</p>
+  return `<h2>Admin booth</h2><p class="note">Changes apply to everyone on this device right away. For other phones or iPads, send them the code shown under a challenge, drop or boost.</p>
   <div class="adm-wrap"><div class="panel"><h3>Your powers</h3><div class="row">
    <button class="btn ${me.god?'':'ghost'}" data-adm="god">${me.god?'God mode ON':'God mode OFF'}</button>
    <button class="btn ghost" data-adm="cash">+1,000 coins</button><button class="btn ghost" data-adm="xp">+1,000 XP</button><button class="btn ghost" data-adm="unlock">Unlock garage</button><button class="btn ghost" data-adm="spin">Reset my spin</button></div>
    <p class="note" style="margin:8px 0 0">God mode makes you crash-proof in Highway Dodge.</p></div>
   <div class="panel"><h3>Announcement</h3><input id="aMsg" maxlength="120" placeholder="Shows at the top for everyone"><div class="row" style="margin-top:8px"><button class="btn" data-adm="msg">Post</button><button class="btn ghost" data-adm="clearmsg">Clear</button></div></div>
-  <div class="panel"><h3>Coin boost</h3><p class="note">Multiplies coins from every game.</p><div class="seg">${[1,2,3,5,10].map(m=>`<button class="btn sm ${G.mult===m?'on':'ghost'}" data-mult="${m}">${m}×</button>`).join('')}</div></div>
-  <div class="panel"><h3>Coin drop</h3><p class="note">Every player gets a Grab button, once per drop.</p><div class="row"><input id="aDrop" type="number" inputmode="numeric" value="100" style="width:120px;flex:none"><button class="btn" data-adm="drop">Drop it</button></div></div>
+  <div class="panel"><h3>Coin boost</h3><p class="note">Multiplies coins from every game.</p><div class="seg">${[1,2,3,5,10].map(m=>`<button class="btn sm ${G.mult===m?'on':'ghost'}" data-mult="${m}">${m}×</button>`).join('')}</div>${codeFor('B')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('B')}</b></span><button class="btn sm ghost" data-copy="${codeFor('B')}">Copy</button></div>`:''}</div>
+  <div class="panel"><h3>Coin drop</h3><p class="note">Every player gets a Grab button, once per drop.</p><div class="row"><input id="aDrop" type="number" inputmode="numeric" value="100" style="width:120px;flex:none"><button class="btn" data-adm="drop">Drop it</button></div>${codeFor('D')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('D')}</b></span><button class="btn sm ghost" data-copy="${codeFor('D')}">Copy</button></div>`:''}</div>
   <div class="panel"><h3>Challenge</h3><label class="f" for="aCg">Game</label><select id="aCg">${GAMES.map(g=>`<option value="${g.id}" ${c.game===g.id?'selected':''}>${g.name} (${g.better==='low'?'under':'at least'} … ${g.unit})</option>`).join('')}</select>
    <div class="grid2"><div><label class="f" for="aCt">Target</label><input id="aCt" type="number" inputmode="numeric" value="${+c.target||500}"></div><div><label class="f" for="aCr">Reward coins</label><input id="aCr" type="number" inputmode="numeric" value="${+c.reward||200}"></div></div>
-   <div class="row" style="margin-top:10px"><button class="btn" data-adm="chal">Post challenge</button><button class="btn ghost" data-adm="clearchal">Remove</button></div></div></div>
+   <div class="row" style="margin-top:10px"><button class="btn" data-adm="chal">Post challenge</button><button class="btn ghost" data-adm="clearchal">Remove</button></div>${codeFor('C')?`<div class="share"><span>Code for other devices: <b class="code">${codeFor('C')}</b></span><button class="btn sm ghost" data-copy="${codeFor('C')}">Copy</button></div>`:''}</div></div>
   <div class="panel adm"><h3>Players (${pl.length})</h3>${pl.length?'':'<p class="note">Nobody else yet. Tap your name at the top to add players.</p>'}
    ${pl.map(p=>{const b=(G.banned||[]).includes(p.id),id=esc(p.id);return`<div class="pl"><span class="nm">${esc(p.name)||'Driver'}<small>Lvl ${lvlOf(p.xp)} · ${fmt(p.coins)} coins${b?' · benched':''}</small></span>
     <button class="btn sm ghost" data-gift="${id}" data-amt="100">+100</button><button class="btn sm ghost" data-gift="${id}" data-amt="1000">+1k</button><button class="btn sm ghost" data-gift="${id}" data-amt="-100">−100</button>
@@ -404,6 +427,7 @@ function viewAdmin(){
 }
 
 /* ---------- events ---------- */
+$('#view').addEventListener('submit',e=>{if(e.target.id!=='codeF')return;e.preventDefault();const v=$('#codeIn').value;if(v.trim())redeem(v)});
 $('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;tab=b.dataset.t;render();scrollTo(0,0)});
 let armed=null;
 $('#view').addEventListener('click',e=>{
@@ -417,6 +441,7 @@ $('#view').addEventListener('click',e=>{
   else if(t.dataset.adm)adm(t.dataset.adm);
   else if(t.dataset.mult)setG({mult:+t.dataset.mult});
   else if(t.dataset.pin!=null)pinKey(t.dataset.pin);
+  else if(t.dataset.copy){const c=t.dataset.copy;(navigator.clipboard?navigator.clipboard.writeText(c):Promise.reject()).then(()=>toast('Code copied'),()=>toast('Code: '+c))}
   else if(t.dataset.adm2){masterMode=t.dataset.adm2==='master';pinBuf='';render()}
   else if(t.dataset.mkadm&&isOwner()){const k='m'+t.dataset.mkadm;if(armed!==k){armed=k;t.textContent='Sure? You lose admin';return}const p=store.players[t.dataset.mkadm];if(p){store.adminId=t.dataset.mkadm;store.pin=null;unlocked=false;me.god=false;save();renderHdr();render();toast(p.name+' is the admin now')}}
   else if(t.id==='addP')openPlayers();
@@ -458,8 +483,8 @@ function adm(a){
   if(a==='spin')me.spinAt=0;
   if(a==='msg'){const m=$('#aMsg').value.trim();if(!m)return;setG({msg:m});toast('Broadcast sent')}
   if(a==='clearmsg')setG({msg:''});
-  if(a==='drop'){const n=Math.max(1,Math.min(100000,Math.round(+$('#aDrop').value||0)));setG({drop:{id:newId(),amount:n}});toast('Dropped '+fmt(n)+' coins')}
-  if(a==='chal'){const t=Math.max(1,Math.round(+$('#aCt').value||0)),r=Math.max(0,Math.round(+$('#aCr').value||0));setG({challenge:{id:newId(),game:$('#aCg').value,target:t,reward:r}});toast('Challenge posted')}
+  if(a==='drop'){const n=Math.max(1,Math.min(100000,Math.round(+$('#aDrop').value||0)));setG({drop:{id:shortId(),amount:n}});toast('Dropped '+fmt(n)+' coins')}
+  if(a==='chal'){const t=Math.max(1,Math.round(+$('#aCt').value||0)),r=Math.max(0,Math.round(+$('#aCr').value||0));setG({challenge:{id:shortId(),game:$('#aCg').value,target:t,reward:r}});toast('Challenge posted')}
   if(a==='clearchal')setG({challenge:null});
   save();render();
 }
